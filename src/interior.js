@@ -10,9 +10,11 @@
 // first-person collision world sees it.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 
 export function buildInterior(ctx) {
-  const { D, M, groups, box, rod, mesh, label, polar, solids, renderer } = ctx;
+  const { D, M, groups, box, rod, mesh, label, polar, solids, renderer, screens, isTouch = false } = ctx;
+  const seats = [], berths = []; let mirror = null;
   const A = D.decks.value[0], B = D.decks.value[1], F = D.decks.value[2], H = D.decks.value[3];
   const CLEAR = D.deckSpacing.value - D.floorThickness.value;
   const aniso = renderer.capabilities.getMaxAnisotropy();
@@ -105,12 +107,20 @@ export function buildInterior(ctx) {
     warmGlow: new THREE.MeshStandardMaterial({ color: '#fff7ea', emissive: '#ffe9c8', emissiveIntensity: 1.8, roughness: .4 }),
     grille: new THREE.MeshStandardMaterial({ map: grille, roughness: .5, metalness: .1 }),
     status: new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: statusScreen, emissiveIntensity: 1.1, roughness: .15 }),
-    dash: new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: dashScreen, emissiveIntensity: 1.1, roughness: .15 }),
-    icons: new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: iconStrip, emissiveIntensity: 1, roughness: .3, side: THREE.DoubleSide }),
+    dash: new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: screens ? screens.textures.systems : dashScreen, emissiveIntensity: 1.1, roughness: .15 }),
+    icons: new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: screens ? screens.textures.strip : iconStrip, emissiveIntensity: 1, roughness: .3, side: THREE.DoubleSide }),
     acrylic: new THREE.MeshPhysicalMaterial({ color: '#e8f4f8', roughness: .05, metalness: 0, transparent: true, opacity: .22, depthWrite: false }),
     seatShell: new THREE.MeshPhysicalMaterial({ color: '#e6e7e6', roughness: .35, metalness: .05, clearcoat: .6, clearcoatRoughness: .25 }),
     seatPad: new THREE.MeshStandardMaterial({ color: '#4a4f54', roughness: .85 }),
   };
+
+  const live = t => new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveMap: t, emissiveIntensity: 1.15, roughness: .15 });
+  if (screens) { MAT.center = live(screens.textures.center); MAT.nav = live(screens.textures.nav); MAT.eclss = live(screens.textures.eclss);
+    // the wall strip is seen from inside its cylinder, so mirror it horizontally to keep the digits readable
+    screens.textures.strip.repeat.x = -1; screens.textures.strip.offset.x = 1; }
+  else { MAT.center = MAT.nav = MAT.eclss = MAT.dash; }
+  // invisible ray target for interactions (seats, beds)
+  const hitBox = (w, h, d, parent, x, y, z) => { const o = mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ visible: false }), parent, x, y, z); return o; };
 
   // ---------------------------------------------------------------- helpers
   const v3 = (...a) => new THREE.Vector3(...a);
@@ -226,7 +236,20 @@ export function buildInterior(ctx) {
     mesh(new THREE.ConeGeometry(.07, .16, 20, 1, true), MAT.seatShell, root, 3.42, B + 1.3, -1.2);
     // wash station + mirror on the hull-side wall
     rbox(.32, .5, .62, x1 - .2, B + 1.0, -1.05, MAT.seatShell, root, .05);
-    mesh(new THREE.PlaneGeometry(.6, .55), new THREE.MeshPhysicalMaterial({ color: '#dfe6ea', metalness: 1, roughness: .04 }), root, x1 - .045, B + 1.65, -1.05).rotation.y = -Math.PI / 2;
+    // Mirror: a cheap metallic stand-in everywhere, swapped for a real planar reflection only while the
+    // walker is in or at the door of this compartment (Reflector re-renders the scene, so it is gated).
+    const fake = mesh(new THREE.PlaneGeometry(.6, .55), new THREE.MeshPhysicalMaterial({ color: '#dfe6ea', metalness: 1, roughness: .04 }), root, x1 - .045, B + 1.65, -1.05); fake.rotation.y = -Math.PI / 2;
+    const res = isTouch ? 256 : 512;
+    const reflector = new Reflector(new THREE.PlaneGeometry(.6, .55), { textureWidth: res, textureHeight: res, clipBias: .003, multisample: isTouch ? 0 : 4, color: 0xeaf0f2,
+      shader: { name: 'MirrorShader', uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null } },
+        vertexShader: 'uniform mat4 textureMatrix; varying vec4 vUv; void main(){ vUv = textureMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: 'uniform vec3 color; uniform sampler2D tDiffuse; varying vec4 vUv; void main(){ vec4 base = texture2DProj(tDiffuse, vUv); gl_FragColor = vec4(base.rgb * color, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' } });
+    reflector.position.copy(fake.position); reflector.rotation.y = -Math.PI / 2; reflector.visible = false; root.add(reflector);
+    // GTAO re-renders the scene with an override material; do not pay for (or corrupt) the reflection there
+    const renderReflection = reflector.onBeforeRender; let frame = 0;
+    reflector.onBeforeRender = function (r, sc, cam) { if (sc.overrideMaterial) return; if (isTouch && (frame++ & 1)) return; renderReflection.call(this, r, sc, cam); };
+    rbox(.03, .6, .65, x1 - .035, B + 1.65, -1.05, MAT.darkMetal, root, .01, false).position.x = x1 - .02;
+    mirror = { reflector, fake, update(camera, active) { const p = camera.position, near = active && p.x > .3 && p.x < 3.6 && p.z > -2.7 && p.z < 0 && p.y > B && p.y < B + 2.9; reflector.visible = near; fake.visible = !near; } };
     rbox(.05, .05, 1.4, x1 - .1, B + h - .12, (z0 + z1) / 2, MAT.glow, root, .02, false);
     label('HYGIENE', 2.7, B + 2.55, -1.35, .48);
   }
@@ -244,7 +267,7 @@ export function buildInterior(ctx) {
     for (const e of [[0, .49, 0, .86, .02, .5], [-.42, .26, -.24, .02, .46, .02], [.42, .26, -.24, .02, .46, .02], [-.42, .26, .24, .02, .46, .02], [.42, .26, .24, .02, .46, .02]]) mesh(new THREE.BoxGeometry(e[3], e[4], e[5]), MAT.darkMetal, gb, e[0], e[1], e[2]);
     for (const sx of [-.2, .2]) { const ring = mesh(new THREE.TorusGeometry(.085, .018, 12, 32), MAT.blackMatte, gb, sx, .25, -.245); mesh(new THREE.CircleGeometry(.085, 32), MAT.hatchFabric, gb, sx, .25, -.243).rotation.y = Math.PI; }
     proxy(.86, .5, .5, gb, 0, .25, 0);
-    screen(.5, .3, MAT.dash, root, cx - .6, B + 1.32, cz + .22, Math.PI);
+    screen(.5, .3, MAT.eclss, root, cx - .6, B + 1.32, cz + .22, Math.PI);
     rod([cx - .6, B + .88, cz + .25], [cx - .6, B + 1.15, cz + .25], .02, MAT.darkMetal);
     rbox(1.6, .55, .3, cx - .1, B + 2.05, cz + .42, MAT.panel(1.6, .55), root, .03);
     for (let k = 0; k < 3; k++) rbox(.02, .48, .015, cx - .63 + k * .53, B + 2.05, cz + .265, MAT.blackMatte, root, .005, false);
@@ -286,9 +309,21 @@ export function buildInterior(ctx) {
     for (const sx of [-1, 1]) rbox(.07, .07, .42, sx * .33, .98, -.05, MAT.seatShell, g, .03, false);
     for (const [lx, lz] of [[-.26, .22], [.26, .22], [0, -.36]]) ctx.beam([lx * .3, .7, lz * .3], [lx, 0, lz], .045, .045, MAT.darkMetal, g);
     proxy(.66, 1.95, .7, g, 0, .98, -.05);
+    // sit-down anchor: eye above the cushion facing the windows; stand up behind the seat
+    seats.push({ hit: hitBox(.68, 1.97, .72, g, 0, .98, -.05), eye: new THREE.Vector3(...polar(2.97, a, F + 1.52)), yaw: a + Math.PI, exits: [new THREE.Vector3(...polar(2.05, a, F))] });
   }
-  { const pts = []; for (let k = 0; k <= 24; k++) { const a = (-50 + k * 100 / 24) * Math.PI / 180; pts.push(polar(3.72, a, F + 1.55)); } ctx.tube(pts, .025, MAT.darkMetal); }
-  for (const deg of [-36, -12, 12, 36]) { const a = deg * Math.PI / 180, p = polar(3.68, a, F + 1.32); screen(.7, .4, MAT.dash, root, p[0], p[1], p[2], a + Math.PI); const s = polar(3.7, a, F + 1.55); rod(s, [s[0], F + 1.55 - .02, s[2]], .01); }
+  // Flight console: three landscape 16:10 screens angled inward in front of the two centre seats, with a row
+  // of six hardware buttons under each (as in the SpaceX HLS cabin render). Outer seats have no screens.
+  { const mats = [MAT.nav, MAT.center, MAT.eclss], CR = 3.6, SW = .64, SH = .4;
+    // screens listed left-to-right as seen from the seats (facing +Z, left is +X)
+    [10.6, 0, -10.6].forEach((deg, i) => { const a = deg * Math.PI / 180, p = polar(CR, a, F + 1.08);
+      const sc = screen(SW, SH, mats[i], root, p[0], p[1], p[2], a + Math.PI); sc.rotation.set(-.26, a + Math.PI, 0, 'YXZ');
+      const bar = new THREE.Group(); bar.position.set(...polar(CR - .05, a, F + .8)); bar.rotation.set(-.9, a + Math.PI, 0, 'YXZ'); root.add(bar);
+      rbox(SW + .05, .09, .03, 0, 0, 0, MAT.darkMetal, bar, .01, false);
+      for (let b = 0; b < 6; b++) rbox(.06, .05, .02, -.25 + b * .1, 0, .02, b === 5 ? MAT.red : MAT.blackMatte, bar, .008, false); });
+    const pts = []; for (let k = 0; k <= 16; k++) { const a = (-17 + k * 34 / 16) * Math.PI / 180; pts.push(polar(CR + .06, a, F + .78)); } ctx.tube(pts, .035, MAT.darkMetal);
+    for (const deg of [-16, 16]) { const p = polar(CR + .06, deg * Math.PI / 180, F); rbox(.07, .78, .07, p[0], F + .39, p[2], MAT.darkMetal, root, .02, false); }
+    proxy(2.2, 1.3, .3, root, 0, F + .65, CR + .02); }
   // curved wood benches on dark frames with padded cubbies (opposite the windows)
   {
     const a0 = Math.PI - .95, a1 = Math.PI + .95, ri = 3.15, ro = 3.75;
@@ -328,6 +363,9 @@ export function buildInterior(ctx) {
     rbox(1.84, .1, .74, 0, .49, .02, MAT.beige, g, .05, false);
     for (const sx of [-.55, 0, .55]) { rbox(.05, .012, .76, sx, .545, .02, MAT.strap, g, .004, false); for (const sz of [-1, 1]) mesh(new THREE.TorusGeometry(.03, .008, 6, 12), MAT.darkMetal, g, sx, .52, .02 + sz * .38); }
     rbox(.4, .08, .5, -.7, .58, .02, MAT.beige, g, .04, false);
+    // lie-down anchor: head on the pillow (-X end), looking along the bed and up at the wood ceiling
+    { const tx = Math.cos(a), tz = -Math.sin(a), rx = Math.sin(a), rz = Math.cos(a), base = g.position;
+      berths.push({ hit: hitBox(1.92, .34, .82, g, 0, .56, .02), eye: new THREE.Vector3(base.x + tx * -.6 + rx * .02, H + .82, base.z + tz * -.6 + rz * .02), yaw: a - Math.PI / 2, pitch: .75, exits: [new THREE.Vector3(...polar(3.3 - 1.4, a, H))] }); }
     label(`BERTH 0${i + 1}`, ...polar(3.7, a, H + 2.5), .43);
   }
   // galley: base cabinet with doors, worktop, food warmer, water dispenser, table with pedestal and two stools
@@ -351,8 +389,8 @@ export function buildInterior(ctx) {
   // shared work table on the window side
   rbox(1.2, .04, .5, 0, H + .9, 3.2, MAT.wood);
   for (const sx of [-.5, .5]) rbox(.05, .88, .05, sx, H + .44, 3.25, MAT.darkMetal, root, .01, false);
-  screen(.4, .26, MAT.dash, root, 0, H + 1.08, 3.3, Math.PI);
+  screen(.4, .26, MAT.nav, root, 0, H + 1.08, 3.3, Math.PI);
   label('SHARED WORK', 0, H + 2.4, 3.3, .4);
 
-  return { MAT, flatBar, post, panelMap };
+  return { MAT, flatBar, post, panelMap, seats, berths, mirror };
 }

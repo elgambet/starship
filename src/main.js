@@ -11,6 +11,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createLunarTerrain } from './terrain.js';
 import { createFirstPerson } from './firstPerson.js';
 import { buildInterior } from './interior.js';
+import { createScreens } from './screens.js';
 import { Octree } from 'three/addons/math/Octree.js';
 // Octree children are created with the default depth (16) and the parent's limits are not passed down, so
 // converging triangle fans (nose tip, cylinder caps) were split to level 16 and duplicated millions of times.
@@ -30,7 +31,7 @@ app.innerHTML = `<button class="mobile-menu" aria-label="Open controls">☰</but
   <div class="group"><h2>Published scale</h2><div class="fact"><strong>52 m</strong><span class="badge">Published</span><label>Approximate vehicle height</label></div><div class="fact"><strong>9 m</strong><span class="badge">Published</span><label>Nominal hull diameter</label></div><div class="fact"><strong>35.1 m</strong><span class="badge">Published</span><label>Approximate elevator boarding height</label></div><div class="fact"><strong>2 × ~13 m³</strong><span class="badge">Published</span><label>Separate airlock volumes</label></div></div>
   <div class="group"><h2>Model interpretation</h2><p class="note"><span class="badge observed">Observed</span> motifs come from SpaceX and NASA images. <span class="badge estimated">Estimated</span> deck positions, stairs, rooms, windows and furniture form a connected concept layout. They are not released vehicle drawings.</p></div>
   <p class="note">Drag to orbit · scroll to zoom · right drag to pan<br/>WASD walking is planned for the next phase.</p>
-</aside><main class="viewport"><div class="topbar"><div class="title">CREWED LUNAR LANDER / SECTION STUDY</div><div class="top-actions"><button class="chip walk" id="walk-btn" title="Walk the ship in first person (desktop)">Walk in first person</button><button class="chip on" id="labels-chip" title="Toggle deck labels (L)">Labels</button><div class="status" id="view-status">EXTERIOR · FULL SHIP</div></div></div><div class="layer-tooltip" id="view-description">Orbit the complete vehicle, then choose Cutaway to inspect the four connected decks.</div><div class="fp-loading" id="fp-loading" hidden><div class="fp-spinner"></div><strong>Preparing first person</strong><span>Building the collision model…</span></div><div class="fp-hud" hidden><button class="fp-exit" id="fp-exit">← Exit first person</button><div class="fp-cross"></div><div class="fp-prompt" id="fp-prompt"></div><div class="fp-help" id="fp-help"><strong>First person</strong><span>Click to look around</span><span><b>W A S D</b> move · <b>Shift</b> run</span><span><b>E</b> or click · use lift buttons</span><span><b>Esc</b> releases the mouse</span></div><div class="fp-touch"><div class="fp-stickzone" id="fp-stickzone"><div class="fp-stick" id="fp-stick"><div class="fp-knob" id="fp-knob"></div></div></div><button class="fp-btn fp-run" id="fp-run">RUN</button><button class="fp-btn fp-use" id="fp-use">USE</button></div><div class="fp-rotate"><div class="fp-phone"></div><strong>Rotate your phone</strong><span>First person is played in landscape</span></div></div><div class="footer"><span>NASA / SpaceX public references · layout estimates marked</span><span class="compass">+Z WINDOW SIDE ↗</span></div></main>`;
+</aside><main class="viewport"><div class="topbar"><div class="title">CREWED LUNAR LANDER / SECTION STUDY</div><div class="top-actions"><button class="chip walk" id="walk-btn" title="Walk the ship in first person (desktop)">Walk in first person</button><button class="chip on" id="labels-chip" title="Toggle deck labels (L)">Labels</button><div class="status" id="view-status">EXTERIOR · FULL SHIP</div></div></div><div class="layer-tooltip" id="view-description">Orbit the complete vehicle, then choose Cutaway to inspect the four connected decks.</div><div class="fp-loading" id="fp-loading" hidden><div class="fp-spinner"></div><strong>Preparing first person</strong><span>Building the collision model…</span></div><div class="fp-hud" hidden><button class="fp-exit" id="fp-exit">← Exit first person</button><div class="fp-cross"></div><div class="fp-prompt" id="fp-prompt"></div><div class="fp-help" id="fp-help"><strong>First person</strong><span>Click to look around</span><span><b>W A S D</b> move · <b>Shift</b> run</span><span><b>E</b> or click · lift buttons, sit in a seat, lie in a berth</span><span><b>Esc</b> releases the mouse</span></div><div class="fp-touch"><div class="fp-stickzone" id="fp-stickzone"><div class="fp-stick" id="fp-stick"><div class="fp-knob" id="fp-knob"></div></div></div><button class="fp-btn fp-run" id="fp-run">RUN</button><button class="fp-btn fp-use" id="fp-use">USE</button></div><div class="fp-rotate"><div class="fp-phone"></div><strong>Rotate your phone</strong><span>First person is played in landscape</span></div></div><div class="footer"><span>NASA / SpaceX public references · layout estimates marked</span><span class="compass">+Z WINDOW SIDE ↗</span></div></main>`;
 
 const viewport = $('.viewport');
 const scene = new THREE.Scene();
@@ -341,6 +342,7 @@ const stairMetal=new THREE.MeshPhysicalMaterial({color:'#2a2f33',roughness:.45,m
 function colliderStrip(points,bottom,top){const pos=[],idx=[];points.forEach((p,i)=>{pos.push(p[0],p[1]+bottom,p[2],p[0],p[1]+top,p[2]);if(i){const n=i*2;idx.push(n-2,n-1,n,n-1,n+1,n)}});const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);const o=new THREE.Mesh(g);o.updateMatrixWorld();extraColliders.push(o);return o}
 function colliderQuad(a,b,c,d){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute([...a,...b,...c,...d],3));g.setIndex([0,1,2,0,2,3]);const o=new THREE.Mesh(g);o.userData.collider=true;o.updateMatrixWorld();extraColliders.push(o);return o}
 flights.forEach((f,k)=>{
+  const solidsBefore=solids.length;   // treads and stringers are visual only: the walker uses the smooth ramp below
   const y0=D.decks.value[k],rise=D.deckSpacing.value/STAIR.risers,run=2*STAIR.half/STAIR.risers,[x0,x1]=lanes[f.lane],xc=(x0+x1)/2,outer=f.lane==='L'?x0:x1,inner=f.lane==='L'?x1:x0;
   const zAt=i=>-f.dir*STAIR.half+f.dir*i*run;                               // z of riser i (0 = bottom edge)
   // treads: dark grated steel with a bright nosing strip
@@ -354,7 +356,10 @@ flights.forEach((f,k)=>{
   tube([[inner+(f.lane==='L'?-.06:.06),y0+.9,zAt(0)],[inner+(f.lane==='L'?-.06:.06),y0+.9+D.deckSpacing.value,zAt(STAIR.risers)]],.02,stairRail);
   // walkable collision ramp across the lane, and an invisible wall under the outer handrail
   const zb=zAt(0),zt=zAt(STAIR.risers),yt=y0+D.deckSpacing.value;
+  solids.length=solidsBefore;
   colliderQuad([x0,y0,zb],[x1,y0,zb],[x1,yt,zt],[x0,yt,zt]);
+  // short landing bridging the ramp head to the edge of the deck opening
+  {const ze=f.dir*(STAIR.half+.08);colliderQuad([x0,yt,zt],[x1,yt,zt],[x1,yt,ze],[x0,yt,ze])}
   colliderStrip([[outer,y0,zb],[outer,yt,zt]],-.2,1.1);
 });
 // central storage core (numbered doors on its Z faces, as in the render) for decks A-C
@@ -375,14 +380,21 @@ deckNames.forEach((name,i)=>label(name,5.8,D.decks.value[i]+1.3,1.3,.93,'#d7f6fb
 for(const [i,y] of D.decks.value.entries()){for(const a of [Math.PI*.25,Math.PI*1.25]){const l=new THREE.PointLight(i===3?'#ffe9cc':'#eef6ff',7,8,1.6);l.position.set(...polar(2.7,a,y+(i===3?2.1:2.45)));groups.interior.add(l)}}
 
 // Airlocks, garage, Deck B rooms, control deck furniture and berths (see src/interior.js).
-const interior=buildInterior({D,M,groups,box,rod,mesh,tube,beam,label,polar,solids,renderer});
+const touchDevice=matchMedia('(pointer: coarse)').matches&&!matchMedia('(hover: hover)').matches;
+const screens=createScreens({anisotropy:renderer.capabilities.getMaxAnisotropy()});
+const interior=buildInterior({D,M,groups,box,rod,mesh,tube,beam,label,polar,solids,renderer,screens,isTouch:touchDevice});
+// seats and berths are interactables like the lift buttons (fp is created further down; actions run later)
+for(const s of interior.seats)interactables.push({hit:s.hit,label:'Sit down',action:()=>fp.setPosture({kind:'seated',...s})});
+for(const b of interior.berths)interactables.push({hit:b.hit,label:'Lie down',action:()=>fp.setPosture({kind:'lying',...b})});
 M.lining.map=interior.panelMap;M.lining.needsUpdate=true;
 // A short, explicitly non-deck docking access ladder in the upper void.
 const topDeck=D.decks.value[3];
 // Inclined ladder: foot on the Deck D floor beside the stair opening, head inside the docking tunnel.
 {const cx=.32,foot=new THREE.Vector3(cx,topDeck,1.0),head=new THREE.Vector3(cx,49.55,-.15);
   for(const x of [cx-.34,cx+.34])rod([x,foot.y,foot.z],[x,head.y,head.z],.04,M.frame);
-  for(let k=1;k<18;k++){const p=foot.clone().lerp(head,k/18);rod([cx-.34,p.y,p.z],[cx+.34,p.y,p.z],.022,M.frame)}}
+  for(let k=1;k<18;k++){const p=foot.clone().lerp(head,k/18);rod([cx-.34,p.y,p.z],[cx+.34,p.y,p.z],.022,M.frame)}
+  // solid for the walker: a two-sided collision plane between the rails
+  colliderQuad([cx-.38,foot.y,foot.z],[cx+.38,foot.y,foot.z],[cx+.38,head.y,head.z],[cx-.38,head.y,head.z])}
 // Docking tunnel: a closed white vestibule from the ladder head to the nose docking port.
 {const tunnelY0=49.3,tunnelY1=51.86;mesh(new THREE.CylinderGeometry(.78,.78,tunnelY1-tunnelY0,48,1,true),M.inner,groups.interior,0,(tunnelY0+tunnelY1)/2,0).receiveShadow=true;
   torus(.8,.06,tunnelY0,M.frame,groups.interior,Math.PI*2,0,0,0);
@@ -469,7 +481,7 @@ function buildCollisionOctree(){
 // Phones and tablets get on-screen controls; desktops use pointer lock + keyboard.
 const isTouch=matchMedia('(pointer: coarse)').matches&&!matchMedia('(hover: hover)').matches;
 const canWalk=isTouch||matchMedia('(hover: hover) and (pointer: fine)').matches;
-if(isTouch){$('.fp-hud').classList.add('touch');$('#fp-help').innerHTML='<strong>First person</strong><span><b>Left thumb</b> anywhere on the left half to move</span><span><b>Right thumb</b> drag on the right half to look</span><span><b>Tap</b> a lift button, or aim at it and press <b>USE</b> · <b>RUN</b> toggles running</span><span>Touch to start</span>';
+if(isTouch){$('.fp-hud').classList.add('touch');$('#fp-help').innerHTML='<strong>First person</strong><span><b>Left thumb</b> anywhere on the left half to move</span><span><b>Right thumb</b> drag on the right half to look</span><span><b>Tap</b> a lift button, seat or bed, or aim and press <b>USE</b> · <b>RUN</b> toggles running</span><span>Touch to start</span>';
   sun.shadow.mapSize.set(2048,2048)}
 const hud=$('.fp-hud');
 const fp=createFirstPerson({camera,domElement:renderer.domElement,buildOctree:buildCollisionOctree,heightAt:(x,z)=>lunar.heightAt(x,z),lift,interactables,
@@ -507,4 +519,4 @@ const gtao=new GTAOPass(scene,camera,1,1);gtao.updateGtaoMaterial({radius:.6,dis
 composer.addPass(new OutputPass());
 function resize(){const w=viewport.clientWidth,h=viewport.clientHeight;camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h);composer.setPixelRatio(Math.min(devicePixelRatio,1.5));composer.setSize(w,h)}
 new ResizeObserver(resize).observe(viewport);resize();
-const clock=new THREE.Clock();function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);lift.update(dt);if(fp.active){fp.update(dt)}else{if(targetCamera){const f=1-Math.exp(-dt*4);camera.position.lerp(targetCamera.position,f);orbit.target.lerp(targetCamera.target,f);if(camera.position.distanceTo(targetCamera.position)<.01&&orbit.target.distanceTo(targetCamera.target)<.01)targetCamera=null}orbit.update();if(camera.position.y<.5){camera.position.y=.5}}groups.detailLabels.visible=!fp.active&&shellMode!=='exterior'&&groups.labels.visible&&camera.position.distanceTo(orbit.target)<24;{const decks=D.decks.value;let base=decks[0];for(const y of decks)if(orbit.target.y>=y-.6)base=y;for(const l of groups.detailLabels.children)l.visible=l.position.y>=base-.2&&l.position.y<base+D.deckSpacing.value-.05}composer.render();renderer.autoClear=false;renderer.clearDepth();renderer.render(overlay,camera);renderer.autoClear=true}animate();
+const clock=new THREE.Clock();function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);lift.update(dt);screens.update(dt);if(fp.active){fp.update(dt)}else{if(targetCamera){const f=1-Math.exp(-dt*4);camera.position.lerp(targetCamera.position,f);orbit.target.lerp(targetCamera.target,f);if(camera.position.distanceTo(targetCamera.position)<.01&&orbit.target.distanceTo(targetCamera.target)<.01)targetCamera=null}orbit.update();if(camera.position.y<.5){camera.position.y=.5}}groups.detailLabels.visible=!fp.active&&shellMode!=='exterior'&&groups.labels.visible&&camera.position.distanceTo(orbit.target)<24;{const decks=D.decks.value;let base=decks[0];for(const y of decks)if(orbit.target.y>=y-.6)base=y;for(const l of groups.detailLabels.children)l.visible=l.position.y>=base-.2&&l.position.y<base+D.deckSpacing.value-.05}interior.mirror?.update(camera,fp.active);composer.render();renderer.autoClear=false;renderer.clearDepth();renderer.render(overlay,camera);renderer.autoClear=true}animate();

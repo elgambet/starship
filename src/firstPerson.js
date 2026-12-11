@@ -68,15 +68,48 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
   controls.addEventListener('lock', () => ui.setLocked(true));
   controls.addEventListener('unlock', () => { keys.clear(); ui.setLocked(false); });
 
-  function use() { if (focused) focused.action(); }
+  function use() { if (posture) { stand(); return; } if (focused) focused.action(); }
+  const glow = (entry, v) => { if (entry?.mesh?.material && 'emissiveIntensity' in entry.mesh.material) entry.mesh.material.emissiveIntensity = v; };
+
+  // ---- postures: seated in a flight seat or lying in a berth. Physics is suspended, the camera glides to
+  // the anchor, look stays free within limits, and E / USE / a movement input stands the walker back up.
+  let posture = null;
+  const LIMITS = { seated: { yaw: 1.9, pitchMin: -1.05, pitchMax: 1.05 }, lying: { yaw: 1.3, pitchMin: -.15, pitchMax: 1.4 } };
+  const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+  function setPosture(spec) {
+    if (!active || posture) return;
+    posture = { ...spec, t: 0, age: 0, fromPos: camera.position.clone(), fromQ: camera.quaternion.clone(), toQ: new THREE.Quaternion().setFromEuler(new THREE.Euler(spec.pitch || 0, spec.yaw, 0, 'YXZ')), savedFeet: new THREE.Vector3(capsule.start.x, feet(), capsule.start.z) };
+    velocity.set(0, 0, 0); keys.clear(); touch.stick.set(0, 0); if (focused) glow(focused, 0.7); focused = null;
+  }
+  function stand() {
+    if (!posture) return;
+    // first free spot: where the walker stood before, then the anchor's own exits
+    for (const p of [posture.savedFeet, ...posture.exits]) {
+      probe.start.set(p.x, p.y + RADIUS + 0.02, p.z); probe.end.set(p.x, p.y + CAPSULE_TOP - RADIUS, p.z);
+      if (!octree.capsuleIntersect(probe)) { placeFeet(p.x, p.y + 0.02, p.z); break; }
+    }
+    euler.setFromQuaternion(camera.quaternion); euler.x = THREE.MathUtils.clamp(euler.x, -1.2, 1.2); euler.z = 0; camera.quaternion.setFromEuler(euler);
+    posture = null; velocity.set(0, 0, 0); onFloor = true; keys.clear();
+  }
+  function updatePosture(dt) {
+    const P = posture, lim = LIMITS[P.kind]; P.age += dt;
+    if (P.t < 1) { P.t = Math.min(1, P.t + dt / 0.5); const e = P.t * P.t * (3 - 2 * P.t); camera.position.lerpVectors(P.fromPos, P.eye, e); camera.quaternion.slerpQuaternions(P.fromQ, P.toQ, e); }
+    else { camera.position.copy(P.eye); euler.setFromQuaternion(camera.quaternion); euler.y = P.yaw + THREE.MathUtils.clamp(wrap(euler.y - P.yaw), -lim.yaw, lim.yaw); euler.x = THREE.MathUtils.clamp(euler.x, lim.pitchMin, lim.pitchMax); euler.z = 0; camera.quaternion.setFromEuler(euler); }
+    const moving = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some(k => keys.has(k)) || touch.stick.length() > 0.6;
+    touchUI?.useButton.classList.add('ready');
+    ui.setPrompt(`${touch.enabled ? '<b>USE</b>' : '<b>E</b>'} · ${P.kind === 'seated' ? 'Stand up' : 'Get up'}`);
+    if (moving && P.age > 0.6) stand();
+  }
   const targets = () => interactables.map(i => i.hit || i.mesh);
   const entryFor = o => interactables.find(i => i.hit === o || i.mesh === o);
   // tap a lift button directly on screen (short touch with almost no drag)
   function tapAt(x, y) {
     const r = domElement.getBoundingClientRect();
     ray.setFromCamera({ x: ((x - r.left) / r.width) * 2 - 1, y: -((y - r.top) / r.height) * 2 + 1 }, camera); ray.far = REACH + 0.6;
-    const hit = ray.intersectObjects(targets(), false)[0]; if (hit) { const e = entryFor(hit.object); e.action(); e.mesh.material.emissiveIntensity = 4; ui.pressed?.(); }
+    if (posture) return; const hit = ray.intersectObjects(targets(), false)[0]; if (hit && !occluded(hit)) { const e = entryFor(hit.object); e.action(); glow(e, 4); ui.pressed?.(); }
   }
+  // a target behind a wall (e.g. a bed through a pod partition) cannot be used
+  function occluded(hit) { const o = octree?.rayIntersect(ray.ray); return !!o && o.distance < hit.distance - 0.2; }
   // collision world is built once, after the loading screen has painted
   async function prepare() {
     if (octree) return;
@@ -92,7 +125,7 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
     camera.lookAt(lookAt);
     if (touch.enabled) ui.setLocked(true); else controls.lock();
   }
-  function exit() { active = false; keys.clear(); touch.stick.set(0, 0); touch.stickId = touch.lookId = null; if (controls.isLocked) controls.unlock(); ui.setPrompt(''); focused = null; }
+  function exit() { posture = null; active = false; keys.clear(); touch.stick.set(0, 0); touch.stickId = touch.lookId = null; if (controls.isLocked) controls.unlock(); ui.setPrompt(''); focused = null; }
 
   const fwd = new THREE.Vector3(), right = new THREE.Vector3(), wish = new THREE.Vector3();
   const probe = new Capsule(new THREE.Vector3(), new THREE.Vector3(), RADIUS);
@@ -155,9 +188,18 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
 
     // step-down snap so stairs and ramps are walked, not hopped
     if (!floor && wasOnFloor && velocity.y <= 0.01) {
-      probe.copy(capsule); probe.translate(new THREE.Vector3(0, -SNAP, 0));
-      const hit = octree.capsuleIntersect(probe);
-      if (hit && hit.normal.y > 0.45) { probe.translate(hit.normal.multiplyScalar(hit.depth)); const lateral = Math.hypot(probe.start.x - capsule.start.x, probe.start.z - capsule.start.z); if (lateral < 0.03 && probe.start.y <= capsule.start.y + 1e-3) { capsule.copy(probe); floor = true; velocity.y = 0; } }
+      // Walk the probe straight down in 3 cm steps until it touches a walkable surface. The old single
+      // probe resolved along the surface normal, which on a 50° stair pushed sideways and was rejected,
+      // so the walker floated off the top of the stairs.
+      let snapped = false;
+      for (let d = 0.03; d <= SNAP + 1e-6; d += 0.03) {
+        probe.copy(capsule); probe.translate(new THREE.Vector3(0, -d, 0));
+        const hit = octree.capsuleIntersect(probe);
+        if (!hit) continue;
+        if (hit.normal.y > 0.45) { capsule.translate(new THREE.Vector3(0, -(d - 0.03), 0)); floor = true; velocity.y = 0; snapped = true; }
+        break;
+      }
+      if (snapped) { /* on the stair or step below */ }
       else { const g = heightAt(capsule.start.x, capsule.start.z); if (feet() - g < SNAP && feet() - g > 0) { capsule.translate(new THREE.Vector3(0, g - feet(), 0)); floor = true; velocity.y = 0; } }
     }
     // keep inside the playable area
@@ -168,19 +210,20 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
 
   function update(dt) {
     if (!active) return;
+    if (posture) { updatePosture(dt); return; }
     const sub = 4, h = Math.min(dt, 0.05) / sub;
     for (let i = 0; i < sub; i++) onFloor = step(h, onFloor);
     camera.position.set(capsule.start.x, feet() + EYE, capsule.start.z);
     // interaction focus
     ray.setFromCamera({ x: 0, y: 0 }, camera); ray.far = REACH;
     const hits = ray.intersectObjects(targets(), false);
-    const next = hits.length ? entryFor(hits[0].object) : null;
-    if (focused && focused !== next) focused.mesh.material.emissiveIntensity = 0.7;
+    const next = hits.length && !occluded(hits[0]) ? entryFor(hits[0].object) : null;
+    if (focused && focused !== next) glow(focused, 0.7);
     focused = next;
     touchUI?.useButton.classList.toggle('ready', !!next);
-    if (focused) { focused.mesh.material.emissiveIntensity = 2.4; ui.setPrompt(`${touch.enabled ? '<b>USE</b>' : '<b>E</b> / click'} · ${typeof focused.label === 'function' ? focused.label() : focused.label}`); }
+    if (focused) { glow(focused, 2.4); ui.setPrompt(`${touch.enabled ? '<b>USE</b>' : '<b>E</b> / click'} · ${typeof focused.label === 'function' ? focused.label() : focused.label}`); }
     else ui.setPrompt('');
   }
 
-  return { prepare, enter, exit, update, get active() { return active; }, get locked() { return controls.isLocked; } };
+  return { prepare, enter, exit, update, setPosture, stand, get posture() { return posture?.kind || null; }, get active() { return active; }, get locked() { return controls.isLocked; } };
 }
