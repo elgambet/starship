@@ -14,7 +14,7 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 
 export function buildInterior(ctx) {
   const { D, M, groups, box, rod, mesh, label, polar, solids, renderer, screens, isTouch = false } = ctx;
-  const seats = [], berths = []; let mirror = null;
+  const seats = [], berths = [], airlocks = []; let mirror = null;
   const A = D.decks.value[0], B = D.decks.value[1], F = D.decks.value[2], H = D.decks.value[3];
   const CLEAR = D.deckSpacing.value - D.floorThickness.value;
   const aniso = renderer.capabilities.getMaxAnisotropy();
@@ -151,6 +151,7 @@ export function buildInterior(ctx) {
   function airlock(cx, name) {
     const g = new THREE.Group(); g.position.set(cx, A, 0); root.add(g);
     const out = Math.sign(cx);                                   // +1 hull side for airlock 01
+    const doors = {}, panels = [], screenMaterial = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffffff', emissiveIntensity: 1.15, roughness: .15 });
     // side walls: hex padding inside, riveted panel on the hall side
     for (const sx of [-1, 1]) { const w = rbox(.1, CLEAR, 2.93, sx * 1.04, CLEAR / 2, 0, MAT.pad(2.93, CLEAR), g, .02); }
     // ceiling + light coves
@@ -176,22 +177,27 @@ export function buildInterior(ctx) {
       proxy(1.56, .3, .2, g, 0, 2.31, z);
       // grab bars on both sides of the hatch (airlock side)
       for (const sx of [-1, 1]) { rbox(.035, .7, .035, sx * .86, 1.25, z + inward * .16, MAT.blackMatte, g, .015, false); for (const yy of [.92, 1.58]) rbox(.03, .03, .1, sx * .86, yy, z + inward * .12, MAT.blackMatte, g, .01, false); }
-      // soft black hatch, hinged on the hull side, swung ~95° open out of the airlock
-      const hinge = new THREE.Group(), dir = -out, away = -inward; hinge.position.set(out * .66, .06, z + away * .15); hinge.rotation.y = -away * dir * Math.PI * .53; g.add(hinge);
+      // soft black hatch, hinged on the hull side; it swings ~95° out of the airlock when opened
+      const hinge = new THREE.Group(), dir = -out, away = -inward; hinge.position.set(out * .66, .06, z + away * .15); g.add(hinge);   // closed at rotation 0; src/airlock.js animates it
       const doorShape = roundedRectShape(1.24, 2.16, .24, dir * .62, 1.08);
       const door = mesh(extrude(doorShape, .07, .03), MAT.hatchFabric, hinge, 0, 0, 0); door.castShadow = true;
       for (const face of [-1, 1]) {
         mesh(new THREE.CylinderGeometry(.22, .22, .012, 40), MAT.hatchFabric, hinge, dir * .62, 1.0, face * .055).rotation.x = Math.PI / 2;
         for (const sx of [-.3, .3]) rbox(.025, .32, .012, dir * .62 + sx, 1.75, face * .055, MAT.blackMatte, hinge, .006, false);
       }
-      proxy(1.24, 2.16, .1, hinge, dir * .62, 1.08, 0);
+      doors[outer ? 'outer' : 'inner'] = { hinge, mesh: door, dir, openAngle: -away * dir * Math.PI * .53 };
+      // small control display beside the hatch on its outside face (garage side / cabin hall side)
+      { const px = -out * .905, pz = z + away * .065, ry = away > 0 ? 0 : Math.PI;
+        screen(.2, .125, screenMaterial, g, px, 1.42, pz, ry, .012);
+        panels.push({ side: outer ? 'garage' : 'cabin', hit: hitBox(.26, .2, .06, g, px, 1.42, pz) }); }
       // light ladder of webbing loops hanging from the ceiling (test article)
       if (!outer) for (const [lx, lz] of [[-.35, -.4], [.3, .5]]) { const pts = []; for (let k = 0; k <= 16; k++) { const a = k / 16 * Math.PI * 2; pts.push([lx + Math.sin(a) * .07, 2.3 - .25 - Math.cos(a) * .22 + .22, lz]); } ctx.tube(pts, .012, MAT.blueStrap, g); rod([lx, 2.3, lz], [lx, 2.08, lz], .01, MAT.blueStrap, g); }
     }
     // inboard wall: flush riveted panel with display, button block, cubby and two grilles
     const inb = -out, wx = inb * .985;
     const pane = rbox(.03, 2.2, 1.5, wx, 1.12, -.35, MAT.panel(1.5, 2.2), g, .01, false);
-    const disp = screen(.42, .26, MAT.status, g, wx - inb * .02, 1.5, -.35, inb > 0 ? -Math.PI / 2 : Math.PI / 2);
+    const disp = screen(.6, .375, screenMaterial, g, wx - inb * .02, 1.58, -.35, inb > 0 ? -Math.PI / 2 : Math.PI / 2);
+    panels.push({ side: 'inside', hit: hitBox(.08, .46, .66, g, wx - inb * .03, 1.42, -.35) });
     const keys = new THREE.Group(); keys.position.set(wx - inb * .025, 1.28, -.35); keys.rotation.y = inb > 0 ? -Math.PI / 2 : Math.PI / 2; g.add(keys);
     rbox(.6, .14, .02, 0, 0, 0, MAT.blackMatte, keys, .01, false);
     for (let k = 0; k < 8; k++) rbox(.045, .035, .02, -.26 + k * .075, 0, .012, k > 4 ? MAT.red : MAT.darkMetal, keys, .006, false);
@@ -204,14 +210,29 @@ export function buildInterior(ctx) {
     mesh(new THREE.CylinderGeometry(.02, .03, .08, 12), MAT.blackMatte, g, ow - out * .07, 1.25, .9);
     for (const zz of [-.15, .2]) rbox(.03, 2.1, .03, ow - out * .04, 1.1, zz, MAT.blackMatte, g, .01, false);
     for (let k = 0; k < 7; k++) rbox(.03, .025, .36, ow - out * .04, .3 + k * .28, .025, MAT.blackMatte, g, .01, false);
+    // Suit stations (after the NASA full-scale airlock test photo: white wall mounts with service umbilicals).
+    // Suits are donned in the airlock; the garage beyond the outer hatch is always at vacuum. One station per
+    // airlock starts with a suit hanging and one starts empty for the suit the walker arrives in.
+    const suitStations = [], hoseA = new THREE.MeshStandardMaterial({ color: '#e0682a', roughness: .6 }), hoseB = new THREE.MeshStandardMaterial({ color: '#7fa58a', roughness: .6 });
+    const station = (sx, sz, occupied) => { const wallX = sx * .99;
+      rbox(.1, .46, .42, wallX - sx * .06, 1.64, sz, MAT.seatShell, g, .03, false);
+      rbox(.02, .1, .3, wallX - sx * .115, 1.64, sz, MAT.blackMatte, g, .006, false);
+      ctx.tube([[wallX - sx * .1, 1.5, sz - .13], [wallX - sx * .24, 1.28, sz - .16], [wallX - sx * .3, 1.02, sz - .12]], .018, hoseA, g);
+      ctx.tube([[wallX - sx * .1, 1.5, sz + .13], [wallX - sx * .24, 1.3, sz + .16], [wallX - sx * .3, 1.05, sz + .12]], .018, hoseB, g);
+      rbox(.46, .02, .5, wallX - sx * .3, .012, sz, MAT.darkMetal, g, .008, false);
+      const anchor = new THREE.Group(); anchor.position.set(wallX - sx * .33, .02, sz); anchor.rotation.y = -sx * Math.PI / 2; anchor.visible = occupied; g.add(anchor);
+      proxy(.44, 1.9, .5, g, wallX - sx * .3, .95, sz);
+      suitStations.push({ anchor, occupied, hit: hitBox(.5, 1.95, .56, g, wallX - sx * .31, 1.0, sz) }); };
+    station(out, -.78, true); station(-out, .92, false);
     // black floor (seams come from the floor shader)
     rbox(1.96, .03, 2.8, 0, -.005, 0, M.floor, g, .01, false);
     label(name, cx, A + 2.78, 0, .48);
+    airlocks.push({ name, cx, doors, panels, screenMaterial, suitStations });
   }
   airlock(2.55, 'AIRLOCK 01'); airlock(-2.55, 'AIRLOCK 02');
   // pressure-boundary infill between the airlocks, full height, riveted panels
   for (const [x, w] of [[-3.84, .62], [0, 3.05], [3.84, .62]]) rbox(w, CLEAR, .1, x, A + CLEAR / 2, -1.46, MAT.panel(w, CLEAR), root, .02);
-  // garage: suit lockers, gate frame, cargo crates
+  // garage (always at vacuum): tool and cargo lockers, gate frame, cargo crates
   for (const x of [-3.5, 3.5]) { const l = rbox(.42, 2.3, .6, x, A + 1.15, -2.2, MAT.panel(.6, 2.3), root, .02); for (const y of [.55, 1.35]) rbox(.02, .04, .3, x - Math.sign(x) * .22, A + y, -2.2, MAT.blackMatte, root, .01, false); }
   for (const x of [-1.5, 1.5]) rbox(.12, 2.25, .16, x, A + 1.125, -4.12, MAT.darkMetal, root, .02);
   rbox(3.1, .16, .16, 0, A + 2.25, -4.12, MAT.darkMetal, root, .02);
@@ -392,5 +413,5 @@ export function buildInterior(ctx) {
   screen(.4, .26, MAT.nav, root, 0, H + 1.08, 3.3, Math.PI);
   label('SHARED WORK', 0, H + 2.4, 3.3, .4);
 
-  return { MAT, flatBar, post, panelMap, seats, berths, mirror };
+  return { MAT, flatBar, post, panelMap, seats, berths, mirror, airlocks };
 }

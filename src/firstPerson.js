@@ -13,7 +13,7 @@ const SNAP = 0.32;           // max step-down snap when walking off ledges/stair
 const REACH = 2.4;           // interaction distance (m)
 const WORLD_LIMIT = 140;     // keep the walker on the detailed terrain patch
 
-export function createFirstPerson({ camera, domElement, buildOctree, heightAt, lift, interactables, onExitRequest, ui, touchUI = null }) {
+export function createFirstPerson({ camera, domElement, buildOctree, heightAt, lift, interactables, onExitRequest, ui, touchUI = null, walls = null }) {
   const controls = new PointerLockControls(camera, domElement);
   controls.pointerSpeed = 0.9;
   const capsule = new Capsule(new THREE.Vector3(), new THREE.Vector3(), RADIUS);
@@ -160,6 +160,19 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
     return floor;
   }
 
+  // moving walls (airlock hatch leaves): push the capsule out of each segment in the horizontal plane
+  function wallContact() {
+    if (!walls) return;
+    const f = feet();
+    for (const s of walls()) {
+      if (f > s.y1 || f + CAPSULE_TOP < s.y0) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az, x = capsule.start.x, z = capsule.start.z;
+      const t = THREE.MathUtils.clamp(((x - s.ax) * dx + (z - s.az) * dz) / (dx * dx + dz * dz), 0, 1);
+      const ox = x - (s.ax + dx * t), oz = z - (s.az + dz * t), d = Math.hypot(ox, oz), min = RADIUS + 0.05;
+      if (d < min && d > 1e-6) { const push = (min - d) / d; capsule.translate(new THREE.Vector3(ox * push, 0, oz * push)); }
+    }
+  }
+
   function terrainContact() {
     const g = heightAt(capsule.start.x, capsule.start.z), f = feet();
     if (f < g) { capsule.translate(new THREE.Vector3(0, g - f, 0)); if (velocity.y < 0) velocity.y = 0; return true; }
@@ -184,6 +197,7 @@ export function createFirstPerson({ camera, domElement, buildOctree, heightAt, l
     capsule.translate(velocity.clone().multiplyScalar(dt));
     let floor = collide();
     floor = liftContact() || floor;
+    wallContact();
     floor = terrainContact() || floor;
 
     // step-down snap so stairs and ramps are walked, not hopped

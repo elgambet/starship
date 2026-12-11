@@ -51,3 +51,8 @@
 @keyframes fp-spin{to{transform:rotate(360deg)}}
 .fp-use.ready{animation:fp-pulse 1s ease-in-out infinite}
 @keyframes fp-pulse{50%{transform:scale(1.08)}}
+/* suit state in first person: indicator chip and a faint helmet vignette while suited */
+.fp-suit{position:absolute;top:20px;right:20px;border:1px solid #4b7180;background:#0b1b26d9;color:#9ab0c0;border-radius:6px;padding:7px 11px;font:700 11px 'Space Grotesk',sans-serif;letter-spacing:.1em}
+.fp-suit.on{color:#06131a;background:#8fe3f2;border-color:#8fe3f2}
+.fp-visor{position:absolute;inset:0;opacity:0;transition:opacity .5s;background:radial-gradient(ellipse 78% 82% at 50% 50%,transparent 62%,#0a1118cc 86%,#04070b 100%);box-shadow:inset 0 0 0 2px #8fe3f21a}
+.fp-visor.on{opacity:1}
